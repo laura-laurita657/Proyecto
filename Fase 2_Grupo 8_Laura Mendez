@@ -1,0 +1,583 @@
+-- ==========================================
+-- Consulta 1
+-- ==========================================
+SELECT 
+    o.order_id,
+    o.order_tms,
+    c.full_name AS customer_name,
+    s.store_name,
+    (SELECT SUM(oi.quantity * oi.unit_price) 
+     FROM order_items oi 
+     WHERE oi.order_id = o.order_id) AS order_total,
+    SYSDATE AS current_date
+FROM 
+    orders o
+JOIN 
+    customers c ON o.customer_id = c.customer_id
+JOIN 
+    stores s ON o.store_id = s.store_id
+ORDER BY 
+    o.order_id;
+-- ==========================================
+-- Consulta 2
+-- ==========================================
+WITH order_totals AS (
+    SELECT 
+        o.order_id,
+        o.customer_id,
+        o.store_id,
+        (SELECT SUM(oi.quantity * oi.unit_price) 
+         FROM order_items oi 
+         WHERE oi.order_id = o.order_id) AS total
+    FROM orders o
+)
+SELECT 
+    ot.order_id,
+    (SELECT full_name FROM customers c WHERE c.customer_id = ot.customer_id) AS customer_name,
+    (SELECT store_name FROM stores s WHERE s.store_id = ot.store_id) AS store_name,
+    ot.total AS order_total,
+    SYSDATE AS current_date
+FROM 
+    order_totals ot
+WHERE 
+    ot.total > (SELECT AVG(total) FROM order_totals)
+ORDER BY 
+    ot.total DESC
+FETCH FIRST 12 ROWS ONLY;
+-- ==========================================
+-- Consulta 3
+-- ==========================================
+SELECT 
+    s.store_id,
+    s.store_name,
+    COUNT(o.order_id) AS order_count,
+    SYSDATE AS current_date
+FROM 
+    stores s
+LEFT JOIN 
+    orders o ON s.store_id = o.store_id
+GROUP BY 
+    s.store_id, s.store_name
+ORDER BY 
+    order_count DESC;
+-- ==========================================
+-- Consulta original
+-- ==========================================
+SELECT 
+    (SELECT full_name FROM customers c WHERE c.customer_id = o.customer_id) AS customer_name,
+    (SELECT store_name FROM stores s WHERE s.store_id = o.store_id) AS store_name,
+    (SELECT SUM(oi.quantity * oi.unit_price) FROM order_items oi WHERE oi.order_id = o.order_id) AS order_total,
+    (SELECT store_name FROM stores s WHERE s.store_id = o.store_id) AS city
+FROM orders o
+WHERE ROWNUM <= 10;
+-- ==========================================
+-- Consulta optimizada
+-- ==========================================
+SELECT 
+    c.full_name AS customer_name,
+    s.store_name AS store_name,
+    SUM(oi.quantity * oi.unit_price) AS order_total,
+    s.store_name AS city
+FROM 
+    orders o
+JOIN 
+    customers c ON o.customer_id = c.customer_id
+JOIN 
+    stores s ON o.store_id = s.store_id
+LEFT JOIN 
+    order_items oi ON o.order_id = oi.order_id
+GROUP BY 
+    o.order_id, c.full_name, s.store_name;
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+EXPLAIN PLAN FOR
+SELECT 
+    (SELECT full_name FROM customers c WHERE c.customer_id = o.customer_id) AS customer_name,
+    (SELECT store_name FROM stores s WHERE s.store_id = o.store_id) AS store_name,
+    (SELECT SUM(oi.quantity * oi.unit_price) FROM order_items oi WHERE oi.order_id = o.order_id) AS order_total,
+    (SELECT store_name FROM stores s WHERE s.store_id = o.store_id) AS city
+FROM orders o
+WHERE ROWNUM <= 10;
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY);
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+EXPLAIN PLAN FOR
+SELECT 
+    c.full_name AS customer_name,
+    s.store_name AS store_name,
+    SUM(oi.quantity * oi.unit_price) AS order_total,
+    s.store_name AS city
+FROM 
+    orders o
+JOIN 
+    customers c ON o.customer_id = c.customer_id
+JOIN 
+    stores s ON o.store_id = s.store_id
+LEFT JOIN 
+    order_items oi ON o.order_id = oi.order_id
+GROUP BY 
+    o.order_id, c.full_name, s.store_name;
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY);
+-- ==========================================
+-- Particionamiento
+-- ==========================================
+SELECT 
+    table_name,
+    partitioning_type
+FROM 
+    user_part_tables
+WHERE 
+    table_name = 'ORDERS';
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+ CREATE TABLE orders_backup AS SELECT * FROM orders;
+SELECT COUNT(*) FROM orders_backup;
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+DROP TABLE orders CASCADE CONSTRAINTS;
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+CREATE TABLE orders (
+    order_id NUMBER PRIMARY KEY,
+    customer_id NUMBER NOT NULL,
+    store_id NUMBER NOT NULL,
+    order_tms TIMESTAMP NOT NULL,
+    order_status VARCHAR2(20) DEFAULT 'PENDING',
+    delivery_tms TIMESTAMP
+)
+PARTITION BY RANGE (order_tms) (
+    PARTITION p_2020 VALUES LESS THAN (TO_DATE('01-JAN-2021', 'DD-MON-YYYY')),
+    PARTITION p_2021 VALUES LESS THAN (TO_DATE('01-JAN-2022', 'DD-MON-YYYY')),
+    PARTITION p_2022 VALUES LESS THAN (TO_DATE('01-JAN-2023', 'DD-MON-YYYY')),
+    PARTITION p_2023 VALUES LESS THAN (TO_DATE('01-JAN-2024', 'DD-MON-YYYY')),
+    PARTITION p_2024 VALUES LESS THAN (TO_DATE('01-JAN-2025', 'DD-MON-YYYY')),
+    PARTITION p_future VALUES LESS THAN (MAXVALUE)
+);
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+INSERT INTO orders (order_id, customer_id, store_id, order_tms, order_status)
+SELECT order_id, customer_id, store_id, order_tms, order_status
+FROM orders_backup;
+SELECT COUNT(*) FROM orders;
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+SELECT 
+    partition_name,
+    high_value,
+    num_rows
+FROM 
+    user_tab_partitions
+WHERE 
+    table_name = 'ORDERS'
+ORDER BY 
+    partition_name;
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+SELECT COUNT(*) FROM orders PARTITION (p_2021);
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+EXPLAIN PLAN SET STATEMENT_ID = 'MI_PLAN' FOR
+SELECT * FROM orders
+WHERE order_tms BETWEEN TO_DATE('01-JAN-2021', 'DD-MON-YYYY') 
+                    AND TO_DATE('31-DEC-2021', 'DD-MON-YYYY');
+SELECT * FROM TABLE(DBMS_XPLAN.DISPLAY('PLAN_TABLE', 'MI_PLAN', 'TYPICAL'));
+-- Nota:
+-- Oracle APEX SQL Commands no permitió recuperar el plan de ejecución
+-- mediante DBMS_XPLAN.DISPLAY y mostró el mensaje:
+-- "cannot fetch last explain plan from PLAN_TABLE".
+-- Aun así, la optimización se realizó reemplazando subconsultas
+-- correlacionadas por JOIN para reducir el número de accesos a las tablas.
+
+-- Verificación del funcionamiento del particionamiento
+SELECT *
+FROM orders
+WHERE order_tms >= DATE '2021-01-01'
+AND order_tms < DATE '2022-01-01';
+-- ==========================================
+-- Procedimiento
+-- ==========================================
+CREATE OR REPLACE PROCEDURE actualizar_precios (
+    p_store_id IN NUMBER,
+    p_porcentaje IN NUMBER
+)
+AS
+BEGIN
+    UPDATE products p
+    SET p.unit_price = p.unit_price * (1 + p_porcentaje / 100)
+    WHERE p.product_id IN (
+        SELECT i.product_id
+        FROM inventory i
+        WHERE i.store_id = p_store_id
+    );
+
+    COMMIT;
+
+    DBMS_OUTPUT.PUT_LINE('Precios actualizados correctamente.');
+
+-- Fin del procedimiento.
+END;
+/
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+BEGIN
+    actualizar_precios(1,10);
+END;
+/
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+SELECT
+    product_id,
+    product_name,
+    unit_price
+FROM products
+ORDER BY product_id;
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+SELECT
+    store_id,
+    product_id,
+    product_inventory
+FROM inventory
+WHERE store_id = 1;
+-- ==========================================
+-- Trigger
+-- ==========================================
+CREATE TABLE inventory_history (
+    history_id NUMBER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    inventory_id NUMBER NOT NULL,
+    product_id NUMBER NOT NULL,
+    store_id NUMBER NOT NULL,
+    old_inventory NUMBER,
+    new_inventory NUMBER,
+    change_date DATE,
+    changed_by VARCHAR2(100)
+);
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+CREATE OR REPLACE TRIGGER trg_inventory_history
+AFTER UPDATE OF product_inventory
+ON inventory
+FOR EACH ROW
+BEGIN
+    INSERT INTO inventory_history (
+        inventory_id,
+        product_id,
+        store_id,
+        old_inventory,
+        new_inventory,
+        change_date,
+        changed_by
+    )
+    VALUES (
+        :OLD.inventory_id,
+        :OLD.product_id,
+        :OLD.store_id,
+        :OLD.product_inventory,
+        :NEW.product_inventory,
+        SYSDATE,
+        USER
+    );
+END;
+/
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+UPDATE inventory
+SET product_inventory = product_inventory + 5
+WHERE inventory_id = 1;
+COMMIT;
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+SELECT *
+FROM inventory_history
+ORDER BY history_id DESC;
+-- ==========================================
+-- Vista materializada
+-- ==========================================
+CREATE MATERIALIZED VIEW mv_sales_summary
+BUILD IMMEDIATE
+REFRESH COMPLETE
+ON DEMAND
+AS
+SELECT
+    o.store_id,
+    oi.product_id,
+    SUM(oi.quantity) AS total_quantity,
+    SUM(oi.quantity * oi.unit_price) AS total_sales
+FROM orders o
+JOIN order_items oi
+    ON o.order_id = oi.order_id
+GROUP BY
+    o.store_id,
+    oi.product_id;
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+SELECT *
+FROM mv_sales_summary
+ORDER BY store_id, product_id;
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+BEGIN
+    DBMS_MVIEW.REFRESH('MV_SALES_SUMMARY');
+END;
+/
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+SELECT *
+FROM mv_sales_summary;
+-- ==========================================
+-- Función
+-- ==========================================
+CREATE OR REPLACE FUNCTION calcular_total_orden (
+    p_order_id IN NUMBER
+)
+RETURN NUMBER
+IS
+    v_total NUMBER;
+BEGIN
+    SELECT SUM(quantity * unit_price)
+    INTO v_total
+    FROM order_items
+    WHERE order_id = p_order_id;
+
+    RETURN NVL(v_total,0);
+
+EXCEPTION
+    WHEN NO_DATA_FOUND THEN
+        RETURN 0;
+END;
+/
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+SELECT
+    order_id,
+    calcular_total_orden(order_id) AS total_orden
+FROM orders
+FETCH FIRST 10 ROWS ONLY;
+-- ==========================================
+-- Cursor 1
+-- ==========================================
+DECLARE
+    CURSOR c_productos IS
+        SELECT
+            product_id,
+            product_name,
+            unit_price
+        FROM products
+        ORDER BY product_id;
+
+    v_id      products.product_id%TYPE;
+    v_nombre  products.product_name%TYPE;
+    v_precio  products.unit_price%TYPE;
+
+BEGIN
+
+    OPEN c_productos;
+
+    LOOP
+
+        FETCH c_productos
+        INTO
+            v_id,
+            v_nombre,
+            v_precio;
+
+        EXIT WHEN c_productos%NOTFOUND;
+
+        DBMS_OUTPUT.PUT_LINE(
+            'ID: ' || v_id ||
+            ' | Producto: ' || v_nombre ||
+            ' | Precio: ' || v_precio
+        );
+
+    END LOOP;
+
+    CLOSE c_productos;
+
+END;
+/
+-- ==========================================
+-- Cursor 2
+-- ==========================================
+DECLARE
+
+    CURSOR c_orders IS
+        SELECT
+            order_id,
+            customer_id,
+            order_status
+        FROM orders;
+
+    v_order orders.order_id%TYPE;
+    v_customer orders.customer_id%TYPE;
+    v_status orders.order_status%TYPE;
+
+BEGIN
+
+    OPEN c_orders;
+
+    LOOP
+
+        FETCH c_orders
+        INTO v_order,
+             v_customer,
+             v_status;
+
+        EXIT WHEN c_orders%NOTFOUND;
+
+        DBMS_OUTPUT.PUT_LINE(
+            'Orden: ' ||
+            v_order ||
+            ' Estado: ' ||
+            v_status
+        );
+
+    END LOOP;
+
+    CLOSE c_orders;
+
+END;
+/
+-- ==========================================
+-- Procedimiento IN/OUT
+-- ==========================================
+CREATE OR REPLACE PROCEDURE obtener_total_orden(
+    p_order_id IN NUMBER,
+    p_total OUT NUMBER
+)
+AS
+BEGIN
+
+    SELECT SUM(quantity * unit_price)
+    INTO p_total
+    FROM order_items
+    WHERE order_id = p_order_id;
+
+    p_total := NVL(p_total,0);
+
+END;
+/
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+DECLARE
+
+    v_total NUMBER;
+
+BEGIN
+
+    obtener_total_orden(1,v_total);
+
+    DBMS_OUTPUT.PUT_LINE(
+        'Total de la orden: '||v_total
+    );
+
+END;
+/
+-- ==========================================
+-- Manejo de excepciones
+-- ==========================================
+CREATE OR REPLACE PROCEDURE consultar_producto(
+    p_producto_id IN NUMBER
+)
+AS
+
+    v_nombre products.product_name%TYPE;
+    v_precio products.unit_price%TYPE;
+
+BEGIN
+
+    SELECT
+        product_name,
+        unit_price
+    INTO
+        v_nombre,
+        v_precio
+    FROM products
+    WHERE product_id = p_producto_id;
+
+    DBMS_OUTPUT.PUT_LINE(
+        'Producto: '||
+        v_nombre||
+        ' Precio: '||
+        v_precio
+    );
+
+EXCEPTION
+
+    WHEN NO_DATA_FOUND THEN
+
+        DBMS_OUTPUT.PUT_LINE(
+            'El producto no existe.'
+        );
+
+    WHEN OTHERS THEN
+
+        DBMS_OUTPUT.PUT_LINE(
+            SQLERRM
+        );
+
+END;
+/
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+BEGIN
+    consultar_producto(1);
+END;
+/
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+BEGIN
+    consultar_producto(999999);
+END;
+/
+-- ==========================================
+-- Auditoría
+-- ==========================================
+CREATE TABLE products_audit (
+
+    audit_id NUMBER GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+
+    product_id NUMBER,
+
+    old_price NUMBER,
+
+    new_price NUMBER,
+
+    change_date DATE,
+
+    changed_by VARCHAR2(100)
+
+);
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+CREATE OR REPLACE TRIGGER trg_products_audit
+
+AFTER UPDATE OF unit_price
+
+ON products
+
+FOR EACH ROW
+
+BEGIN
+
+    INSERT INTO products_audit(
+
+        product_id,
+
+        old_price,
+
+        new_price,
+
+        change_date,
+
+        changed_by
+
+    )
+
+    VALUES(
+
+        :OLD.product_id,
+
+        :OLD.unit_price,
+
+        :NEW.unit_price,
+
+        SYSDATE,
+
+        USER
+
+    );
+
+END;
+/
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+UPDATE products
+SET unit_price = unit_price + 100
+WHERE product_id = 1;
+COMMIT;
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+SELECT *
+FROM products_audit
+ORDER BY audit_id DESC;
+-- ==========================================
+-- Fin del desarrollo
+-- ==========================================
+-- Todas las consultas, procedimientos, funciones,
+-- triggers y pruebas fueron ejecutados y verificados
+-- en Oracle APEX SQL Commands.
